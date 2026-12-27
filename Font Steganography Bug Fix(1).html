@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Font Steganography Encoder v4</title>
+  <style>
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      padding: 20px;
+      line-height: 1.35;
+      max-width: 1200px;
+      margin: auto;
+    }
+    h1, h2 { margin-bottom: 0.25rem; }
+    .note { color: #444; margin-top: 0; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+      margin: 16px 0;
+    }
+    label { font-weight: bold; display: block; margin-bottom: 4px; }
+    textarea, input, select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 6px;
+      font-size: 14px;
+    }
+    textarea { min-height: 90px; }
+    .controls {
+      border: 1px solid #ccc;
+      padding: 12px;
+      border-radius: 6px;
+      background: #fafafa;
+    }
+    button {
+      padding: 8px 14px;
+      margin: 8px 8px 8px 0;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    #output {
+      border: 1px solid #ccc;
+      padding: 14px;
+      margin-top: 16px;
+      min-height: 100px;
+      white-space: pre-wrap;
+    }
+    table {
+      border-collapse: collapse;
+      margin-top: 16px;
+      width: 100%;
+      max-width: 800px;
+    }
+    th, td {
+      border: 1px solid #aaa;
+      padding: 6px 8px;
+      text-align: left;
+    }
+    th { background: #eee; }
+    .small { font-size: 12px; color: #555; }
+    #status {
+      min-height: 1.2em;
+      margin: 6px 0 0;
+    }
+    @media print {
+      .no-print { display: none; }
+      body { max-width: none; }
+      #output { border: none; padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <h1>Font Steganography Encoder v4</h1>
+  <p class="note">Hide 7-bit ASCII inside font properties. Choose the two fonts, two sizes, and two colors. Bold, underline, italic, and case remain fixed binary channels. Only letters A–Z carry all seven signals. Whitespace, numbers, and punctuation are preserved but do not store or consume hidden characters.</p>
+
+  <div class="grid no-print">
+    <div>
+      <label for="secret">Secret Message</label>
+      <textarea id="secret" placeholder="Secret message or URL"></textarea>
+    </div>
+    <div>
+      <label for="carrier">Carrier Text</label>
+      <textarea id="carrier" placeholder="Visible carrier paragraph"></textarea>
+    </div>
+  </div>
+
+  <div class="controls no-print">
+    <h2>Channel Settings</h2>
+    <div class="grid">
+      <div>
+        <label for="font0">Font bit 0</label>
+        <input id="font0" value="serif" />
+      </div>
+      <div>
+        <label for="font1">Font bit 1</label>
+        <input id="font1" value="monospace" />
+      </div>
+      <div>
+        <label for="size0">Size bit 0</label>
+        <input id="size0" value="10pt" />
+      </div>
+      <div>
+        <label for="size1">Size bit 1</label>
+        <input id="size1" value="12pt" />
+      </div>
+      <div>
+        <label for="color0">Color bit 0</label>
+        <input id="color0" type="color" value="#000000" />
+      </div>
+      <div>
+        <label for="color1">Color bit 1</label>
+        <input id="color1" type="color" value="#ff0000" />
+      </div>
+    </div>
+
+    <button onclick="processText()">Yuck Up Text</button>
+    <button onclick="copyHtml()">Copy Encoded HTML</button>
+    <button onclick="window.print()">Print / Save PDF</button>
+    <button onclick="clearOutput()">Clear Output</button>
+  </div>
+
+  <div id="output" aria-label="Encoded output"></div>
+  <p id="status" class="small no-print" role="status" aria-live="polite"></p>
+
+  <div class="no-print">
+    <h2>Decoder Key</h2>
+    <p class="small">Each ASCII letter in the carrier stores one 7-bit ASCII secret character using these channels. Spaces, tabs, line breaks, numbers, and punctuation pass through unchanged and do not advance the secret. The secret repeats when the usable carrier letters are longer than the secret.</p>
+    <table id="keyTable"></table>
+  </div>
+
+  <script>
+    const channels = [
+      { bit: 0, name: 'Case', zero: 'lowercase', one: 'UPPERCASE' },
+      { bit: 1, name: 'Font family', zeroId: 'font0', oneId: 'font1' },
+      { bit: 2, name: 'Font size', zeroId: 'size0', oneId: 'size1' },
+      { bit: 3, name: 'Color', zeroId: 'color0', oneId: 'color1' },
+      { bit: 4, name: 'Weight', zero: 'normal', one: 'bold' },
+      { bit: 5, name: 'Decoration', zero: 'none', one: 'underline' },
+      { bit: 6, name: 'Style', zero: 'normal', one: 'italic' }
+    ];
+
+    function getValue(id) {
+      return document.getElementById(id).value.trim();
+    }
+
+    function sevenBitAscii(ch) {
+      // Standard ASCII is 7 bits. Mask with 0x7F for the visible lesson/tool.
+      return (ch.charCodeAt(0) & 0x7F).toString(2).padStart(7, '0');
+    }
+
+    function getSettings() {
+      return {
+        font0: getValue('font0') || 'serif',
+        font1: getValue('font1') || 'monospace',
+        size0: getValue('size0') || '10pt',
+        size1: getValue('size1') || '12pt',
+        color0: getValue('color0') || '#000000',
+        color1: getValue('color1') || '#ff0000'
+      };
+    }
+
+    function applyBitStyles(span, carrierChar, bits, settings) {
+      // Store the case bit in the actual character, not only in CSS. This makes
+      // the case channel more durable when copying into rich-text editors.
+      span.textContent = bits[0] === '1'
+        ? carrierChar.toUpperCase()
+        : carrierChar.toLowerCase();
+      span.style.fontFamily = bits[1] === '1' ? settings.font1 : settings.font0;
+      span.style.fontSize = bits[2] === '1' ? settings.size1 : settings.size0;
+      span.style.color = bits[3] === '1' ? settings.color1 : settings.color0;
+      span.style.fontWeight = bits[4] === '1' ? 'bold' : 'normal';
+      span.style.textDecoration = bits[5] === '1' ? 'underline' : 'none';
+      span.style.fontStyle = bits[6] === '1' ? 'italic' : 'normal';
+    }
+
+    function isWhitespace(ch) {
+      return /\s/u.test(ch);
+    }
+
+    function isEncodableCarrierCharacter(ch) {
+      // The case channel only exists for letters. Digits and punctuation cannot
+      // reliably represent bit 1, so they pass through without consuming data.
+      return /^[A-Za-z]$/.test(ch);
+    }
+
+    function containsNonAscii(text) {
+      return Array.from(text).some(ch => ch.codePointAt(0) > 0x7F);
+    }
+
+    function processText() {
+      const secret = document.getElementById('secret').value;
+      const carrier = document.getElementById('carrier').value;
+      const output = document.getElementById('output');
+      const status = document.getElementById('status');
+      output.replaceChildren();
+      status.textContent = '';
+
+      if (!secret.length || !carrier.length) {
+        output.textContent = 'Enter both a secret message and carrier text.';
+        return;
+      }
+
+      if (containsNonAscii(secret)) {
+        output.textContent = 'The secret contains a character outside 7-bit ASCII. Use standard ASCII characters only.';
+        return;
+      }
+
+      const settings = getSettings();
+      const fragment = document.createDocumentFragment();
+      let encodedCount = 0;
+      let preservedWhitespace = 0;
+      let preservedNonLetters = 0;
+
+      for (const carrierChar of carrier) {
+        if (!isEncodableCarrierCharacter(carrierChar)) {
+          fragment.appendChild(document.createTextNode(carrierChar));
+          if (isWhitespace(carrierChar)) {
+            preservedWhitespace += 1;
+          } else {
+            preservedNonLetters += 1;
+          }
+          continue;
+        }
+
+        const secretChar = secret[encodedCount % secret.length];
+        const bits = sevenBitAscii(secretChar);
+        const span = document.createElement('span');
+        applyBitStyles(span, carrierChar, bits, settings);
+        fragment.appendChild(span);
+        encodedCount += 1;
+      }
+
+      if (!encodedCount) {
+        output.textContent = 'The carrier contains no ASCII letters. Add at least one letter from A to Z.';
+        status.textContent = '';
+        return;
+      }
+
+      output.appendChild(fragment);
+
+      const fullRepeats = Math.floor(encodedCount / secret.length);
+      const partial = encodedCount % secret.length;
+      const preservedSummary = [
+        `${preservedWhitespace} whitespace character${preservedWhitespace === 1 ? '' : 's'}`,
+        `${preservedNonLetters} number/punctuation character${preservedNonLetters === 1 ? '' : 's'}`
+      ].join(' and ');
+
+      status.textContent =
+        `Encoded ${encodedCount} carrier letter${encodedCount === 1 ? '' : 's'}; ` +
+        `preserved ${preservedSummary}. ` +
+        `Secret coverage: ${fullRepeats} full repeat${fullRepeats === 1 ? '' : 's'}` +
+        `${partial ? ` plus ${partial} character${partial === 1 ? '' : 's'}` : ''}.`;
+
+      renderKey();
+    }
+
+    async function copyHtml() {
+      const output = document.getElementById('output');
+      if (!output.innerHTML.trim()) return;
+      const html = output.innerHTML;
+      const text = output.innerText;
+      try {
+        const item = new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([text], { type: 'text/plain' })
+        });
+        await navigator.clipboard.write([item]);
+        alert('Encoded HTML copied. Paste into a rich-text editor that preserves formatting.');
+      } catch (err) {
+        alert('Clipboard HTML copy failed. Select the output manually and copy, or print/save as PDF.');
+      }
+    }
+
+    function clearOutput() {
+      document.getElementById('output').replaceChildren();
+      document.getElementById('status').textContent = '';
+    }
+
+    function renderKey() {
+      const table = document.getElementById('keyTable');
+      const rows = channels.map(ch => {
+        let zero = ch.zero;
+        let one = ch.one;
+        if (ch.zeroId) zero = getValue(ch.zeroId);
+        if (ch.oneId) one = getValue(ch.oneId);
+        return `<tr><td>${ch.bit + 1}</td><td>${ch.name}</td><td>${zero}</td><td>${one}</td></tr>`;
+      }).join('');
+      table.innerHTML = `<tr><th>ASCII bit</th><th>Font signal</th><th>0 means</th><th>1 means</th></tr>${rows}`;
+    }
+
+    renderKey();
+    ['font0','font1','size0','size1','color0','color1'].forEach(id => {
+      document.getElementById(id).addEventListener('input', renderKey);
+    });
+  </script>
+</body>
+</html>
